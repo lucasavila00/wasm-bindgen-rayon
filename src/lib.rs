@@ -87,7 +87,10 @@ impl wbg_rayon_PoolBuilder {
     // This should be called by the JS side once all the Workers are spawned.
     // Important: it must take `self` by reference, otherwise
     // `start_worker_thread` will try to receive a message on a moved value.
-    pub fn build(&mut self) {
+    //
+    // Errors are returned with their cause (for example, a second call finds the
+    // global pool already initialized), so the JS side gets a useful message.
+    pub fn build(&mut self) -> Result<(), JsError> {
         ThreadPoolBuilder::new()
             .num_threads(self.num_threads)
             // We could use postMessage here instead of Rust channels,
@@ -98,11 +101,12 @@ impl wbg_rayon_PoolBuilder {
                 // Note: `send` will return an error if there are no receivers.
                 // We can use it because all the threads are spawned and ready to accept
                 // messages by the time we call `build()` to instantiate spawn handler.
-                self.sender.send(thread).unwrap_throw();
-                Ok(())
+                self.sender
+                    .send(thread)
+                    .map_err(|e| std::io::Error::other(format!("send to worker: {e}")))
             })
             .build_global()
-            .unwrap_throw();
+            .map_err(|e| JsError::new(&format!("wasm-bindgen-rayon: thread pool start: {e}")))
     }
 }
 
@@ -136,5 +140,8 @@ where
     // start executing it.
     //
     // On practice this will start running Rayon's internal event loop.
-    receiver.recv().unwrap_throw().run()
+    match receiver.recv() {
+        Ok(thread) => thread.run(),
+        Err(e) => wasm_bindgen::throw_str(&format!("wasm-bindgen-rayon: worker start: {e}")),
+    }
 }
